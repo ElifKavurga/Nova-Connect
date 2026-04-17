@@ -1,42 +1,14 @@
 import swing.ServerSwing;
-
 import javax.swing.*;
-import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.io.*;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardOpenOption;
+import java.nio.file.*;
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Date;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class Server implements ServerSwing.SunucuOlaylari {
-
-    static final String CONNECT = "CONNECT";
-    static final String MESSAGE = "MESSAGE";
-    static final String PRIVATE = "PRIVATE";
-    static final String USER_LIST = "USER_LIST";
-    static final String DISCONNECT = "DISCONNECT";
-    static final String LOG = "LOG";
-    static final String FILE_ALINDI = "FILE_ALINDI";
-    static final String FILE_ALINDI_OZEL = "FILE_ALINDI_OZEL";
-    static final String TXT_ICERIK = "TXT_ICERIK";
-    static final String REGISTER_FILE_PORT = "REGISTER_FILE_PORT";
 
     private final Map<String, ClientBaglantisi> baglilar = new ConcurrentHashMap<>();
 
@@ -50,13 +22,25 @@ public class Server implements ServerSwing.SunucuOlaylari {
         this.ui = ui;
     }
 
+    private void uiCalistir(Runnable gorev) {
+        SwingUtilities.invokeLater(gorev);
+    }
+
+    private void uiLogla(String etiket, String mesaj, String stil) {
+        uiCalistir(new Runnable() {
+            @Override
+            public void run() {
+                ui.logEkle(etiket, mesaj, stil);
+            }
+        });
+    }
+
     @Override
     public synchronized void baslat(int port) {
         if (calisiyorMu) {
             return;
         }
-
-        Thread t = new Thread(new KabulThread(port), "Sunucu-KabulThread");
+        Thread t = new Thread(new KabulThread(port), "SunucuKabulIsParcacigi");
         t.start();
     }
 
@@ -65,35 +49,29 @@ public class Server implements ServerSwing.SunucuOlaylari {
         if (!calisiyorMu) {
             return;
         }
-
         calisiyorMu = false;
-        herkeseBildir(LOG + "|Sunucu kapatiliyor...", null);
+        herkeseBildir("LOG|Sunucu kapatiliyor...", null);
 
-        List<ClientBaglantisi> baglantiKopyasi = new ArrayList<>(baglilar.values());
+        List<ClientBaglantisi> kopya = new ArrayList<>(baglilar.values());
         baglilar.clear();
-
-        for (ClientBaglantisi baglanti : baglantiKopyasi) {
+        for (ClientBaglantisi b : kopya) {
             try {
-                baglanti.socket.close();
+                b.soket.close();
             } catch (IOException ignored) {
             }
         }
-
         try {
-            if (sunucuSoketi != null) {
+            if (sunucuSoketi != null)
                 sunucuSoketi.close();
-            }
         } catch (IOException ignored) {
         }
-
         try {
-            if (dosyaSunucuSoketi != null) {
+            if (dosyaSunucuSoketi != null)
                 dosyaSunucuSoketi.close();
-            }
         } catch (IOException ignored) {
         }
 
-        SwingUtilities.invokeLater(new Runnable() {
+        uiCalistir(new Runnable() {
             @Override
             public void run() {
                 ui.durumuGuncelle(false, 0);
@@ -108,7 +86,7 @@ public class Server implements ServerSwing.SunucuOlaylari {
     synchronized void herkeseBildir(String mesaj, String haric) {
         for (Map.Entry<String, ClientBaglantisi> giris : baglilar.entrySet()) {
             if (!giris.getKey().equals(haric)) {
-                giris.getValue().writer.println(mesaj);
+                giris.getValue().yazar.println(mesaj);
             }
         }
     }
@@ -116,31 +94,24 @@ public class Server implements ServerSwing.SunucuOlaylari {
     synchronized void sadeceBildir(String kullanici1, String kullanici2, String mesaj) {
         ClientBaglantisi ilk = baglilar.get(kullanici1);
         ClientBaglantisi ikinci = baglilar.get(kullanici2);
-
-        if (ilk != null) {
-            ilk.writer.println(mesaj);
-        }
-        if (ikinci != null && !kullanici2.equals(kullanici1)) {
-            ikinci.writer.println(mesaj);
-        }
+        if (ilk != null)
+            ilk.yazar.println(mesaj);
+        if (ikinci != null && !kullanici2.equals(kullanici1))
+            ikinci.yazar.println(mesaj);
     }
 
     synchronized void tekKisiyeBildir(String kullaniciAdi, String mesaj) {
-        ClientBaglantisi baglanti = baglilar.get(kullaniciAdi);
-        if (baglanti != null) {
-            baglanti.writer.println(mesaj);
-        }
+        ClientBaglantisi b = baglilar.get(kullaniciAdi);
+        if (b != null)
+            b.yazar.println(mesaj);
     }
 
     synchronized void listeGuncelle() {
         List<String> adlar = new ArrayList<>(baglilar.keySet());
         adlar.sort(String.CASE_INSENSITIVE_ORDER);
-
-        String liste = String.join(",", adlar);
-        herkeseBildir(USER_LIST + "|" + liste, null);
-
+        herkeseBildir("USER_LIST|" + String.join(",", adlar), null);
         final int sayi = adlar.size();
-        SwingUtilities.invokeLater(new Runnable() {
+        uiCalistir(new Runnable() {
             @Override
             public void run() {
                 ui.kullaniciListesiniGuncelle(adlar);
@@ -149,36 +120,27 @@ public class Server implements ServerSwing.SunucuOlaylari {
         });
     }
 
-    private int dosyayiAlicilaraIlet(List<ClientBaglantisi> alicilar, String gonderen, String dosyaAdi,
-                                     byte[] veri, boolean ozelMi) {
-        int teslimSayisi = 0;
+    private int dosyayiAlicilaraIlet(List<ClientBaglantisi> alicilar, String gonderen,
+            String dosyaAdi, byte[] veri, boolean ozelMi) {
+        int teslim = 0;
         for (ClientBaglantisi alici : alicilar) {
-            if (alici.filePort <= 0) {
+            if (alici.dosyaPortu <= 0)
                 continue;
-            }
-
-            try (Socket soket = new Socket()) {
-                soket.connect(new InetSocketAddress(alici.host, alici.filePort), 5000);
-                DataOutputStream dos = new DataOutputStream(soket.getOutputStream());
+            try (Socket geciciSoket = new Socket()) {
+                geciciSoket.connect(new InetSocketAddress(alici.adres, alici.dosyaPortu), 5000);
+                DataOutputStream dos = new DataOutputStream(geciciSoket.getOutputStream());
                 dos.writeUTF(gonderen);
                 dos.writeUTF(dosyaAdi);
                 dos.writeLong(veri.length);
                 dos.writeBoolean(ozelMi);
                 dos.write(veri);
                 dos.flush();
-                teslimSayisi++;
+                teslim++;
             } catch (IOException e) {
-                final String hedef = alici.kullaniciAdi;
-                final String hata = e.getMessage();
-                SwingUtilities.invokeLater(new Runnable() {
-                    @Override
-                    public void run() {
-                        ui.logEkle("[HATA]", "Dosya iletimi basarisiz -> " + hedef + ": " + hata, "tehlike");
-                    }
-                });
+                uiLogla("[HATA]", "Dosya iletimi basarisiz " + alici.kullaniciAdi + ": " + e.getMessage(), "tehlike");
             }
         }
-        return teslimSayisi;
+        return teslim;
     }
 
     private class KabulThread implements Runnable {
@@ -193,8 +155,7 @@ public class Server implements ServerSwing.SunucuOlaylari {
             try {
                 sunucuSoketi = new ServerSocket(port);
                 calisiyorMu = true;
-
-                SwingUtilities.invokeLater(new Runnable() {
+                uiCalistir(new Runnable() {
                     @Override
                     public void run() {
                         ui.durumuGuncelle(true, port);
@@ -202,24 +163,14 @@ public class Server implements ServerSwing.SunucuOlaylari {
                         ui.altDurumGuncelle("Sunucu hazir. Dosya portu: " + (port + 1));
                     }
                 });
-
-                Thread dosyaThread = new Thread(new DosyaAliciSunucu(port + 1), "Dosya-AlimThread");
-                dosyaThread.start();
-
+                new Thread(new DosyaAliciSunucu(port + 1), "DosyaAlimIsParcacigi").start();
                 while (calisiyorMu) {
-                    Socket gelenSoket = sunucuSoketi.accept();
-                    Thread islemciThread = new Thread(new IstemciIsleyici(gelenSoket), "IstemciIsleyici");
-                    islemciThread.start();
+                    Socket gelen = sunucuSoketi.accept();
+                    new Thread(new IstemciIsleyici(gelen), "IstemciIsleyiciIsParcacigi").start();
                 }
             } catch (IOException e) {
                 if (calisiyorMu) {
-                    final String hata = e.getMessage();
-                    SwingUtilities.invokeLater(new Runnable() {
-                        @Override
-                        public void run() {
-                            ui.logEkle("[HATA]", "Sunucu hatasi: " + hata, "tehlike");
-                        }
-                    });
+                    uiLogla("[HATA]", "Sunucu hatasi: " + e.getMessage(), "tehlike");
                 }
             }
         }
@@ -232,13 +183,7 @@ public class Server implements ServerSwing.SunucuOlaylari {
 
         IstemciIsleyici(Socket soket) {
             this.soket = soket;
-            final String adres = soket.getInetAddress().getHostAddress();
-            SwingUtilities.invokeLater(new Runnable() {
-                @Override
-                public void run() {
-                    ui.logEkle("[BAGLANTI]", "Yeni baglanti: " + adres, "bilgi");
-                }
-            });
+            uiLogla("[BAGLANTI]", "Yeni baglanti: " + soket.getInetAddress().getHostAddress(), "bilgi");
         }
 
         @Override
@@ -249,86 +194,59 @@ public class Server implements ServerSwing.SunucuOlaylari {
                 PrintWriter yazar = new PrintWriter(
                         new OutputStreamWriter(soket.getOutputStream(), StandardCharsets.UTF_8), true);
 
-                String ilkSatir = okuyucu.readLine();
-                if (ilkSatir == null || !ilkSatir.startsWith(CONNECT + "|")) {
+                String ilk = okuyucu.readLine();
+                if (ilk == null || !ilk.startsWith("CONNECT|")) {
                     soket.close();
                     return;
                 }
 
-                kullaniciAdi = ilkSatir.split("\\|", 2)[1].trim();
+                kullaniciAdi = ilk.split("\\|", 2)[1].trim();
                 if (kullaniciAdi.isEmpty()) {
-                    yazar.println(LOG + "|Kullanici adi bos olamaz.");
+                    yazar.println("LOG|Kullanici adi bos olamaz.");
                     soket.close();
                     return;
                 }
-
                 if (baglilar.containsKey(kullaniciAdi)) {
-                    yazar.println(LOG + "|Bu kullanici adi zaten kullaniliyor.");
+                    yazar.println("LOG|Bu kullanici adi zaten kullaniliyor.");
                     soket.close();
                     return;
                 }
 
-                baglanti = new ClientBaglantisi(kullaniciAdi, soket, yazar, soket.getInetAddress().getHostAddress());
+                baglanti = new ClientBaglantisi(kullaniciAdi, soket, yazar,
+                        soket.getInetAddress().getHostAddress());
                 baglilar.put(kullaniciAdi, baglanti);
                 listeGuncelle();
-                herkeseBildir(MESSAGE + "|Sistem|" + kullaniciAdi + " katildi.", kullaniciAdi);
-
-                final String ad = kullaniciAdi;
-                SwingUtilities.invokeLater(new Runnable() {
-                    @Override
-                    public void run() {
-                        ui.logEkle("[+]", ad + " baglandi.", "basari");
-                    }
-                });
+                herkeseBildir("MESSAGE|Sistem|" + kullaniciAdi + " katildi.", kullaniciAdi);
+                uiLogla("[+]", kullaniciAdi + " baglandi.", "basari");
 
                 String satir;
                 while ((satir = okuyucu.readLine()) != null) {
                     String[] p = satir.split("\\|", -1);
                     String komut = p[0];
 
-                    if (MESSAGE.equals(komut)) {
-                        if (p.length >= 3) {
-                            herkeseBildir(satir, null);
-                            final String mesaj = p[2];
-                            SwingUtilities.invokeLater(new Runnable() {
-                                @Override
-                                public void run() {
-                                    ui.logEkle("[MSG]", kullaniciAdi + ": " + mesaj, "bilgi");
-                                }
-                            });
+                    if ("MESSAGE".equals(komut) && p.length >= 3) {
+                        herkeseBildir(satir, null);
+                        uiLogla("[MSG]", kullaniciAdi + ": " + p[2], "bilgi");
+
+                    } else if ("PRIVATE".equals(komut) && p.length >= 4) {
+                        ClientBaglantisi alici = baglilar.get(p[2]);
+                        if (alici != null) {
+                            alici.yazar.println(satir);
+                            yazar.println(satir);
+                        } else {
+                            yazar.println("LOG|'" + p[2] + "' bulunamadi.");
                         }
-                    } else if (PRIVATE.equals(komut)) {
-                        if (p.length >= 4) {
-                            ClientBaglantisi alici = baglilar.get(p[2]);
-                            if (alici != null) {
-                                alici.writer.println(satir);
-                                yazar.println(satir);
-                            } else {
-                                yazar.println(LOG + "|'" + p[2] + "' bulunamadi.");
-                            }
-                            final String hedef = p[2];
-                            SwingUtilities.invokeLater(new Runnable() {
-                                @Override
-                                public void run() {
-                                    ui.logEkle("[OZEL]", kullaniciAdi + " -> " + hedef, "bilgi");
-                                }
-                            });
+                        uiLogla("[OZEL]", kullaniciAdi + " -> " + p[2], "bilgi");
+
+                    } else if ("REGISTER_FILE_PORT".equals(komut) && p.length >= 2) {
+                        try {
+                            baglanti.dosyaPortu = Integer.parseInt(p[1]);
+                            uiLogla("[DOSYA]", kullaniciAdi + " dosya portu: " + baglanti.dosyaPortu, "bilgi");
+                        } catch (NumberFormatException ex) {
+                            yazar.println("LOG|Gecersiz dosya portu bildirildi.");
                         }
-                    } else if (REGISTER_FILE_PORT.equals(komut)) {
-                        if (p.length >= 2) {
-                            try {
-                                baglanti.filePort = Integer.parseInt(p[1]);
-                                SwingUtilities.invokeLater(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        ui.logEkle("[DOSYA]", kullaniciAdi + " dosya portu: " + baglanti.filePort, "bilgi");
-                                    }
-                                });
-                            } catch (NumberFormatException ex) {
-                                yazar.println(LOG + "|Gecersiz dosya portu bildirildi.");
-                            }
-                        }
-                    } else if (DISCONNECT.equals(komut)) {
+
+                    } else if ("DISCONNECT".equals(komut)) {
                         return;
                     }
                 }
@@ -337,14 +255,8 @@ public class Server implements ServerSwing.SunucuOlaylari {
                 if (kullaniciAdi != null && baglanti != null) {
                     baglilar.remove(kullaniciAdi, baglanti);
                     listeGuncelle();
-                    herkeseBildir(MESSAGE + "|Sistem|" + kullaniciAdi + " ayrildi.", null);
-                    final String ad = kullaniciAdi;
-                    SwingUtilities.invokeLater(new Runnable() {
-                        @Override
-                        public void run() {
-                            ui.logEkle("[-]", ad + " baglantisi kesildi.", "tehlike");
-                        }
-                    });
+                    herkeseBildir("MESSAGE|Sistem|" + kullaniciAdi + " ayrildi.", null);
+                    uiLogla("[-]", kullaniciAdi + " baglantisi kesildi.", "tehlike");
                 }
                 try {
                     soket.close();
@@ -365,27 +277,14 @@ public class Server implements ServerSwing.SunucuOlaylari {
         public void run() {
             try {
                 dosyaSunucuSoketi = new ServerSocket(port);
-                SwingUtilities.invokeLater(new Runnable() {
-                    @Override
-                    public void run() {
-                        ui.logEkle("[DOSYA]", "Dosya alim portu: " + port, "bilgi");
-                    }
-                });
-
+                uiLogla("[DOSYA]", "Dosya alim portu: " + port, "bilgi");
                 while (calisiyorMu) {
-                    Socket dosyaSoket = dosyaSunucuSoketi.accept();
-                    Thread t = new Thread(new DosyaAlimThread(dosyaSoket), "DosyaAlimThread");
-                    t.start();
+                    Socket s = dosyaSunucuSoketi.accept();
+                    new Thread(new DosyaAlimThread(s), "DosyaAlimIslemeParcacigi").start();
                 }
             } catch (IOException e) {
                 if (calisiyorMu) {
-                    final String hata = e.getMessage();
-                    SwingUtilities.invokeLater(new Runnable() {
-                        @Override
-                        public void run() {
-                            ui.logEkle("[HATA]", "Dosya sunucu hatasi: " + hata, "tehlike");
-                        }
-                    });
+                    uiLogla("[HATA]", "Dosya sunucu hatasi: " + e.getMessage(), "tehlike");
                 }
             }
         }
@@ -400,8 +299,8 @@ public class Server implements ServerSwing.SunucuOlaylari {
 
         @Override
         public void run() {
-            try (Socket dosyaSoketi = soket;
-                 DataInputStream dis = new DataInputStream(dosyaSoketi.getInputStream())) {
+            try (Socket ds = soket;
+                    DataInputStream dis = new DataInputStream(ds.getInputStream())) {
 
                 String gonderen = dis.readUTF();
                 String alici = dis.readUTF();
@@ -411,12 +310,10 @@ public class Server implements ServerSwing.SunucuOlaylari {
                 ByteArrayOutputStream buffer = new ByteArrayOutputStream();
                 byte[] tampon = new byte[8192];
                 long alinan = 0;
-
                 while (alinan < boyut) {
                     int okunan = dis.read(tampon, 0, (int) Math.min(tampon.length, boyut - alinan));
-                    if (okunan == -1) {
+                    if (okunan == -1)
                         break;
-                    }
                     buffer.write(tampon, 0, okunan);
                     alinan += okunan;
                 }
@@ -426,75 +323,62 @@ public class Server implements ServerSwing.SunucuOlaylari {
 
                 Path klasor = Paths.get("gelen_dosyalar");
                 Files.createDirectories(klasor);
-                Path hedef = benzersizDosyaYolu(klasor, dosyaAdi);
-                Files.write(hedef, veri, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+                Path hedefYol = benzersizDosyaYolu(klasor, dosyaAdi);
+                Files.write(hedefYol, veri, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
 
-                final String hedefKisi;
-                if (alici.isEmpty()) {
+                String hedefKisi;
+                if (alici.isEmpty())
                     hedefKisi = "Herkes";
-                } else {
+                else
                     hedefKisi = alici;
-                }
-                final boolean kayitDurumu = basarili;
-                final long alinanToplam = alinan;
-                SwingUtilities.invokeLater(new Runnable() {
-                    @Override
-                    public void run() {
-                        String stil;
-                        if (kayitDurumu) {
-                            stil = "basari";
-                        } else {
-                            stil = "tehlike";
-                        }
-                        ui.logEkle("[DOSYA]",
-                                gonderen + " -> " + hedefKisi + ": " + dosyaAdi + " (" + alinanToplam + " byte)",
-                                stil);
-                    }
-                });
-
+                String stil;
+                if (basarili)
+                    stil = "basari";
+                else
+                    stil = "tehlike";
+                uiLogla("[DOSYA]", gonderen + " -> " + hedefKisi + ": " + dosyaAdi + " (" + alinan + " byte)", stil);
                 if (!basarili) {
                     tekKisiyeBildir(gonderen,
-                            LOG + "|Dosya eksik alindi. Beklenen=" + boyut + ", alinan=" + alinan);
+                            "LOG|Dosya eksik alindi. Beklenen=" + boyut + ", alinan=" + alinan);
                     return;
                 }
-
                 if (alici.isEmpty()) {
                     List<ClientBaglantisi> hedefler = new ArrayList<>();
-                    for (ClientBaglantisi baglanti : baglilar.values()) {
-                        if (!baglanti.kullaniciAdi.equals(gonderen)) {
-                            hedefler.add(baglanti);
-                        }
+                    for (ClientBaglantisi b : baglilar.values()) {
+                        if (!b.kullaniciAdi.equals(gonderen))
+                            hedefler.add(b);
                     }
-
-                    int teslimSayisi = dosyayiAlicilaraIlet(hedefler, gonderen, dosyaAdi, veri, false);
+                    int teslim = dosyayiAlicilaraIlet(hedefler, gonderen, dosyaAdi, veri, false);
                     tekKisiyeBildir(gonderen,
-                            FILE_ALINDI + "|" + gonderen + "|" + dosyaAdi + "|" + boyut + "|" + (teslimSayisi > 0));
+                            "FILE_ALINDI|" + gonderen + "|" + dosyaAdi + "|" + boyut + "|" + (teslim > 0));
                     tekKisiyeBildir(gonderen,
-                            LOG + "|" + dosyaAdi + " dosyasi " + teslimSayisi + " istemciye iletildi.");
+                            "LOG|" + dosyaAdi + " dosyasi " + teslim + " istemciye iletildi.");
                 } else {
                     ClientBaglantisi hedefBaglanti = baglilar.get(alici);
                     if (hedefBaglanti == null) {
                         tekKisiyeBildir(gonderen,
-                                FILE_ALINDI_OZEL + "|" + gonderen + "|" + alici + "|" + dosyaAdi + "|" + boyut + "|false");
+                                "FILE_ALINDI_OZEL|" + gonderen + "|" + alici + "|" + dosyaAdi + "|" + boyut + "|false");
                         tekKisiyeBildir(gonderen,
-                                LOG + "|'" + alici + "' cevrimdisi. Dosya sadece sunucuya kaydedildi.");
+                                "LOG|'" + alici + "' cevrimdisi. Dosya sadece sunucuya kaydedildi.");
                     } else {
-                        int teslimSayisi = dosyayiAlicilaraIlet(Collections.singletonList(hedefBaglanti),
-                                gonderen, dosyaAdi, veri, true);
-                        boolean iletildi = teslimSayisi > 0;
+                        int teslim = dosyayiAlicilaraIlet(
+                                Collections.singletonList(hedefBaglanti), gonderen, dosyaAdi, veri, true);
+                        boolean iletildi = teslim > 0;
                         tekKisiyeBildir(gonderen,
-                                FILE_ALINDI_OZEL + "|" + gonderen + "|" + alici + "|" + dosyaAdi + "|" + boyut + "|" + iletildi);
+                                "FILE_ALINDI_OZEL|" + gonderen + "|" + alici + "|" + dosyaAdi + "|" + boyut + "|"
+                                        + iletildi);
                         if (iletildi) {
-                            tekKisiyeBildir(gonderen, LOG + "|" + dosyaAdi + " dosyasi '" + alici + "' istemcisine iletildi.");
+                            tekKisiyeBildir(gonderen,
+                                    "LOG|" + dosyaAdi + " dosyasi '" + alici + "' istemcisine iletildi.");
                         } else {
-                            tekKisiyeBildir(gonderen, LOG + "|" + dosyaAdi + " dosyasi '" + alici + "' istemcisine iletilemedi.");
+                            tekKisiyeBildir(gonderen,
+                                    "LOG|" + dosyaAdi + " dosyasi '" + alici + "' istemcisine iletilemedi.");
                         }
                     }
                 }
-
                 if (dosyaAdi.toLowerCase().endsWith(".txt")) {
-                    String icerik = new String(veri, StandardCharsets.UTF_8);
-                    String txtMesaj = TXT_ICERIK + "|" + gonderen + "|" + dosyaAdi + "|" + icerik;
+                    String txtMesaj = "TXT_ICERIK|" + gonderen + "|" + dosyaAdi + "|"
+                            + new String(veri, StandardCharsets.UTF_8);
                     if (alici.isEmpty()) {
                         herkeseBildir(txtMesaj, null);
                     } else {
@@ -502,23 +386,15 @@ public class Server implements ServerSwing.SunucuOlaylari {
                     }
                 }
             } catch (IOException e) {
-                final String hata = e.getMessage();
-                SwingUtilities.invokeLater(new Runnable() {
-                    @Override
-                    public void run() {
-                        ui.logEkle("[HATA]", "Dosya alim hatasi: " + hata, "tehlike");
-                    }
-                });
+                uiLogla("[HATA]", "Dosya alim hatasi: " + e.getMessage(), "tehlike");
             }
         }
     }
 
     private Path benzersizDosyaYolu(Path klasor, String dosyaAdi) {
         Path aday = klasor.resolve(dosyaAdi);
-        if (!Files.exists(aday)) {
+        if (!Files.exists(aday))
             return aday;
-        }
-
         String ad = dosyaAdi;
         String uzanti = "";
         int nokta = dosyaAdi.lastIndexOf('.');
@@ -526,23 +402,22 @@ public class Server implements ServerSwing.SunucuOlaylari {
             ad = dosyaAdi.substring(0, nokta);
             uzanti = dosyaAdi.substring(nokta);
         }
-
         String zaman = new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date());
         return klasor.resolve(ad + "_" + zaman + uzanti);
     }
 
     private static class ClientBaglantisi {
         final String kullaniciAdi;
-        final Socket socket;
-        final PrintWriter writer;
-        final String host;
-        volatile int filePort = -1;
+        final Socket soket;
+        final PrintWriter yazar;
+        final String adres;
+        volatile int dosyaPortu = -1;
 
-        ClientBaglantisi(String kullaniciAdi, Socket socket, PrintWriter writer, String host) {
+        ClientBaglantisi(String kullaniciAdi, Socket soket, PrintWriter yazar, String adres) {
             this.kullaniciAdi = kullaniciAdi;
-            this.socket = socket;
-            this.writer = writer;
-            this.host = host;
+            this.soket = soket;
+            this.yazar = yazar;
+            this.adres = adres;
         }
     }
 
@@ -551,7 +426,6 @@ public class Server implements ServerSwing.SunucuOlaylari {
             UIManager.setLookAndFeel(UIManager.getCrossPlatformLookAndFeelClassName());
         } catch (Exception ignored) {
         }
-
         SwingUtilities.invokeLater(new Runnable() {
             @Override
             public void run() {
